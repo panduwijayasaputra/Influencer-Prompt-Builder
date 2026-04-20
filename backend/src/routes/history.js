@@ -1,71 +1,156 @@
 import { Router } from 'express';
-import pool from '../db.js';
+import prisma from '../prisma.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 
 const router = Router();
 
 router.use(requireAuth);
 
-// GET /history?character=X&favorite=true&page=1&limit=20
+/**
+ * @openapi
+ * /history:
+ *   get:
+ *     summary: Get prompt history (paginated)
+ *     tags: [History]
+ *     parameters:
+ *       - in: query
+ *         name: character
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: favorite
+ *         schema:
+ *           type: boolean
+ *       - in: query
+ *         name: page
+ *         schema:
+ *           type: integer
+ *           default: 1
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 20
+ *     responses:
+ *       200:
+ *         description: List of history entries
+ */
 router.get('/history', async (req, res) => {
   const { character, favorite, page = 1, limit = 20 } = req.query;
-  const offset = (parseInt(page) - 1) * parseInt(limit);
-
-  const { rows } = await pool.query(
-    `SELECT id, character, selections, prompt, neg_prompt, is_favorite, created_at
-     FROM history
-     WHERE user_id = $1
-       AND ($2::text IS NULL OR character = $2)
-       AND ($3::boolean IS NULL OR is_favorite = $3)
-     ORDER BY created_at DESC
-     LIMIT $4 OFFSET $5`,
-    [
-      req.user.userId,
-      character ?? null,
-      favorite != null ? favorite === 'true' : null,
-      parseInt(limit),
-      offset,
-    ]
-  );
-  res.json(rows);
+  const history = await prisma.history.findMany({
+    where: {
+      userId: req.user.userId,
+      ...(character ? { character } : {}),
+      ...(favorite != null ? { isFavorite: favorite === 'true' } : {}),
+    },
+    orderBy: { createdAt: 'desc' },
+    skip: (parseInt(page) - 1) * parseInt(limit),
+    take: parseInt(limit),
+    select: { id: true, character: true, selections: true, prompt: true, negPrompt: true, isFavorite: true, createdAt: true },
+  });
+  res.json(history);
 });
 
-// POST /history
+/**
+ * @openapi
+ * /history:
+ *   post:
+ *     summary: Log a generated prompt
+ *     tags: [History]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [character, selections, prompt, negPrompt]
+ *             properties:
+ *               character:
+ *                 type: string
+ *               selections:
+ *                 type: object
+ *               prompt:
+ *                 type: string
+ *               negPrompt:
+ *                 type: string
+ *     responses:
+ *       201:
+ *         description: Created history entry
+ */
 router.post('/history', async (req, res) => {
-  const { character, selections, prompt, neg_prompt } = req.body;
-  if (!character || !selections || !prompt || !neg_prompt) {
-    return res.status(400).json({ error: 'character, selections, prompt, neg_prompt required' });
+  const { character, selections, prompt, negPrompt } = req.body;
+  if (!character || !selections || !prompt || !negPrompt) {
+    return res.status(400).json({ error: 'character, selections, prompt, negPrompt required' });
   }
-  const { rows } = await pool.query(
-    `INSERT INTO history (user_id, character, selections, prompt, neg_prompt)
-     VALUES ($1, $2, $3, $4, $5)
-     RETURNING id, character, selections, prompt, neg_prompt, is_favorite, created_at`,
-    [req.user.userId, character, selections, prompt, neg_prompt]
-  );
-  res.status(201).json(rows[0]);
+  const entry = await prisma.history.create({
+    data: { userId: req.user.userId, character, selections, prompt, negPrompt },
+    select: { id: true, character: true, selections: true, prompt: true, negPrompt: true, isFavorite: true, createdAt: true },
+  });
+  res.status(201).json(entry);
 });
 
-// PATCH /history/:id/favorite
+/**
+ * @openapi
+ * /history/{id}/favorite:
+ *   patch:
+ *     summary: Toggle favorite on a history entry
+ *     tags: [History]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Updated entry
+ *       404:
+ *         description: Entry not found
+ */
 router.patch('/history/:id/favorite', async (req, res) => {
-  const { rows } = await pool.query(
-    `UPDATE history
-     SET is_favorite = NOT is_favorite
-     WHERE id = $1 AND user_id = $2
-     RETURNING id, is_favorite`,
-    [req.params.id, req.user.userId]
-  );
-  if (!rows.length) return res.status(404).json({ error: 'Entry not found' });
-  res.json(rows[0]);
+  try {
+    const current = await prisma.history.findUniqueOrThrow({
+      where: { id: req.params.id, userId: req.user.userId },
+      select: { isFavorite: true },
+    });
+    const entry = await prisma.history.update({
+      where: { id: req.params.id },
+      data: { isFavorite: !current.isFavorite },
+      select: { id: true, isFavorite: true },
+    });
+    res.json(entry);
+  } catch {
+    res.status(404).json({ error: 'Entry not found' });
+  }
 });
 
-// DELETE /history/:id
+/**
+ * @openapi
+ * /history/{id}:
+ *   delete:
+ *     summary: Delete a history entry
+ *     tags: [History]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       204:
+ *         description: Deleted
+ *       404:
+ *         description: Entry not found
+ */
 router.delete('/history/:id', async (req, res) => {
-  const { rowCount } = await pool.query(
-    'DELETE FROM history WHERE id = $1 AND user_id = $2',
-    [req.params.id, req.user.userId]
-  );
-  if (!rowCount) return res.status(404).json({ error: 'Entry not found' });
-  res.status(204).end();
+  try {
+    await prisma.history.delete({
+      where: { id: req.params.id, userId: req.user.userId },
+    });
+    res.status(204).end();
+  } catch {
+    res.status(404).json({ error: 'Entry not found' });
+  }
 });
 
 export default router;

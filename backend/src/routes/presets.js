@@ -1,63 +1,147 @@
 import { Router } from 'express';
-import pool from '../db.js';
+import prisma from '../prisma.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 
 const router = Router();
 
 router.use(requireAuth);
 
-// GET /presets?character=X
+/**
+ * @openapi
+ * /presets:
+ *   get:
+ *     summary: List presets for a character
+ *     tags: [Presets]
+ *     parameters:
+ *       - in: query
+ *         name: character
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: List of presets
+ */
 router.get('/presets', async (req, res) => {
   const { character } = req.query;
-  const { rows } = await pool.query(
-    `SELECT id, character, name, selections, created_at, updated_at
-     FROM presets
-     WHERE user_id = $1 AND ($2::text IS NULL OR character = $2)
-     ORDER BY updated_at DESC`,
-    [req.user.userId, character ?? null]
-  );
-  res.json(rows);
+  const presets = await prisma.preset.findMany({
+    where: {
+      userId: req.user.userId,
+      ...(character ? { character } : {}),
+    },
+    orderBy: { updatedAt: 'desc' },
+    select: { id: true, character: true, name: true, selections: true, createdAt: true, updatedAt: true },
+  });
+  res.json(presets);
 });
 
-// POST /presets
+/**
+ * @openapi
+ * /presets:
+ *   post:
+ *     summary: Create a preset
+ *     tags: [Presets]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [character, name, selections]
+ *             properties:
+ *               character:
+ *                 type: string
+ *               name:
+ *                 type: string
+ *               selections:
+ *                 type: object
+ *     responses:
+ *       201:
+ *         description: Created preset
+ */
 router.post('/presets', async (req, res) => {
   const { character, name, selections } = req.body;
   if (!character || !name || !selections) {
     return res.status(400).json({ error: 'character, name, and selections required' });
   }
-  const { rows } = await pool.query(
-    `INSERT INTO presets (user_id, character, name, selections)
-     VALUES ($1, $2, $3, $4)
-     RETURNING id, character, name, selections, created_at, updated_at`,
-    [req.user.userId, character, name, selections]
-  );
-  res.status(201).json(rows[0]);
+  const preset = await prisma.preset.create({
+    data: { userId: req.user.userId, character, name, selections },
+    select: { id: true, character: true, name: true, selections: true, createdAt: true, updatedAt: true },
+  });
+  res.status(201).json(preset);
 });
 
-// PUT /presets/:id
+/**
+ * @openapi
+ * /presets/{id}:
+ *   put:
+ *     summary: Update a preset
+ *     tags: [Presets]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               name:
+ *                 type: string
+ *               selections:
+ *                 type: object
+ *     responses:
+ *       200:
+ *         description: Updated preset
+ *       404:
+ *         description: Preset not found
+ */
 router.put('/presets/:id', async (req, res) => {
   const { name, selections } = req.body;
-  const { rows } = await pool.query(
-    `UPDATE presets
-     SET name = COALESCE($1, name),
-         selections = COALESCE($2, selections),
-         updated_at = now()
-     WHERE id = $3 AND user_id = $4
-     RETURNING id, character, name, selections, created_at, updated_at`,
-    [name ?? null, selections ?? null, req.params.id, req.user.userId]
-  );
-  if (!rows.length) return res.status(404).json({ error: 'Preset not found' });
-  res.json(rows[0]);
+  try {
+    const preset = await prisma.preset.update({
+      where: { id: req.params.id, userId: req.user.userId },
+      data: {
+        ...(name !== undefined ? { name } : {}),
+        ...(selections !== undefined ? { selections } : {}),
+      },
+      select: { id: true, character: true, name: true, selections: true, createdAt: true, updatedAt: true },
+    });
+    res.json(preset);
+  } catch {
+    res.status(404).json({ error: 'Preset not found' });
+  }
 });
 
-// DELETE /presets/:id
+/**
+ * @openapi
+ * /presets/{id}:
+ *   delete:
+ *     summary: Delete a preset
+ *     tags: [Presets]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       204:
+ *         description: Deleted
+ *       404:
+ *         description: Preset not found
+ */
 router.delete('/presets/:id', async (req, res) => {
-  const { rowCount } = await pool.query(
-    'DELETE FROM presets WHERE id = $1 AND user_id = $2',
-    [req.params.id, req.user.userId]
-  );
-  if (!rowCount) return res.status(404).json({ error: 'Preset not found' });
-  res.status(204).end();
+  try {
+    await prisma.preset.delete({
+      where: { id: req.params.id, userId: req.user.userId },
+    });
+    res.status(204).end();
+  } catch {
+    res.status(404).json({ error: 'Preset not found' });
+  }
 });
 
 export default router;

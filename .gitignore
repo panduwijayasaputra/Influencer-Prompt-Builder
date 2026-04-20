@@ -25,6 +25,7 @@ dist-ssr
 
 # Backend
 backend/.env
+backend/src/generated
 
 # Vite cache
 .vite

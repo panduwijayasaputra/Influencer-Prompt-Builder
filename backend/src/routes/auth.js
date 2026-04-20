@@ -1,29 +1,47 @@
 import { Router } from 'express';
-import pool from '../db.js';
+import prisma from '../prisma.js';
 import { verifyGoogleToken, signJwt } from '../auth.js';
 
 const router = Router();
 
+/**
+ * @openapi
+ * /auth/google:
+ *   post:
+ *     summary: Sign in with Google
+ *     tags: [Auth]
+ *     security: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [idToken]
+ *             properties:
+ *               idToken:
+ *                 type: string
+ *     responses:
+ *       200:
+ *         description: JWT token and user profile
+ *       401:
+ *         description: Invalid Google token
+ */
 router.post('/auth/google', async (req, res) => {
   const { idToken } = req.body;
   if (!idToken) return res.status(400).json({ error: 'idToken required' });
 
   try {
     const payload = await verifyGoogleToken(idToken);
-    const { sub: google_id, email, name, picture: avatar_url } = payload;
+    const { sub: googleId, email, name, picture: avatarUrl } = payload;
 
-    const { rows } = await pool.query(
-      `INSERT INTO users (google_id, email, name, avatar_url)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (google_id) DO UPDATE
-         SET email = EXCLUDED.email,
-             name = EXCLUDED.name,
-             avatar_url = EXCLUDED.avatar_url
-       RETURNING id, email, name, avatar_url`,
-      [google_id, email, name, avatar_url]
-    );
+    const user = await prisma.user.upsert({
+      where: { googleId },
+      update: { email, name, avatarUrl },
+      create: { googleId, email, name, avatarUrl },
+      select: { id: true, email: true, name: true, avatarUrl: true },
+    });
 
-    const user = rows[0];
     const token = signJwt({ userId: user.id, email: user.email });
     res.json({ token, user });
   } catch (err) {

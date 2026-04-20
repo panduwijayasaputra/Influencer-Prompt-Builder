@@ -1,0 +1,48 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id        String    @id @default(uuid())
+  googleId  String    @unique @map("google_id")
+  email     String
+  name      String?
+  avatarUrl String?   @map("avatar_url")
+  createdAt DateTime  @default(now()) @map("created_at")
+  presets   Preset[]
+  history   History[]
+
+  @@map("users")
+}
+
+model Preset {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  character  String
+  name       String
+  selections Json
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("presets")
+}
+
+model History {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  character  String
+  selections Json
+  prompt     String
+  negPrompt  String   @map("neg_prompt")
+  isFavorite Boolean  @default(false) @map("is_favorite")
+  createdAt  DateTime @default(now()) @map("created_at")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("history")
+}
